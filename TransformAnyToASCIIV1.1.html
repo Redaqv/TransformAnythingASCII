@@ -1,0 +1,469 @@
+//https://github.com/Redaqv
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII wallpaper</title>
+<style>
+  :root {
+    --bg: #0a0e13;
+    --panel: rgba(14, 20, 28, .82);
+    --line: rgba(190, 210, 235, .18);
+    --text: #dbe5f0;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+
+  #panel {
+    position: fixed; left: 16px; bottom: 16px; z-index: 2;
+    width: 244px; padding: 14px;
+    background: var(--panel); backdrop-filter: blur(8px);
+    border: 1px solid var(--line); border-radius: 10px;
+    color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    transition: opacity .25s, transform .25s;
+  }
+  #panel.hidden { opacity: 0; pointer-events: none; transform: translateY(8px); }
+  #panel label { display: block; margin: 10px 0 4px; }
+  #panel .row { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; }
+  #panel .row label { margin: 0; }
+  input[type=range], select, input[type=checkbox] { accent-color: #cfd9e6; }
+  input[type=range], select { width: 100%; }
+  select {
+    background: #121a24; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 6px; font: inherit;
+  }
+  .btn {
+    display: block; width: 100%; padding: 8px 10px; cursor: pointer;
+    background: #e3eaf3; color: #0d131a; font: inherit; font-weight: 600;
+    border: 0; border-radius: 6px; text-align: center;
+  }
+  .btn:focus-visible, input:focus-visible, select:focus-visible, #toggle:focus-visible {
+    outline: 2px solid #e3eaf3; outline-offset: 2px;
+  }
+  #hint { margin: 10px 0 0; color: #8da0b6; font-size: 12px; }
+  #toggle {
+    position: fixed; left: 16px; bottom: 16px; z-index: 1;
+    padding: 7px 11px; border-radius: 8px; cursor: pointer;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    font: 13px system-ui, sans-serif;
+  }
+  #drop {
+    position: fixed; inset: 0; z-index: 3; display: none; place-items: center;
+    background: rgba(10, 14, 19, .75); color: var(--text);
+    font: 600 22px system-ui, sans-serif; pointer-events: none;
+  }
+  #drop.on { display: grid; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="ASCII art wallpaper"></canvas>
+//https://github.com/Redaqv
+<div id="panel">
+  <button class="btn" id="pick" type="button">Choose image, GIF or video</button>
+  <input id="file" type="file" accept="image/*,video/*" hidden>
+
+  <label for="cell">Character size</label>
+  <input id="cell" type="range" min="6" max="22" step="1" value="10">
+
+  <label for="radius">Cursor radius</label>
+  <input id="radius" type="range" min="60" max="320" step="10" value="150">
+
+  <label for="mode">Cursor effect</label>
+  <select id="mode">
+    <option value="repel">Push away</option>
+    <option value="attract">Pull in</option>
+    <option value="swirl">Swirl</option>
+  </select>
+
+  <div class="row"><input id="color" type="checkbox" checked><label for="color">Use image colors</label></div>
+  <div class="row"><input id="invert" type="checkbox"><label for="invert">Invert brightness</label></div>
+  <div class="row"><input id="shuffle" type="checkbox"><label for="shuffle">Scramble characters near cursor</label></div>
+  <div class="row"><input id="pause" type="checkbox"><label for="pause">Pause animation</label></div>
+
+  <p id="hint">Drop a file anywhere on the page. Press H to hide this panel.</p>
+</div>
+<button id="toggle" type="button" hidden>Settings</button>
+<div id="drop">Drop file to convert</div>
+
+<script>
+/*
+   CONFIG
+   IMAGE_SRC: path or URL of your wallpaper (jpg, png, gif, webp, mp4, webm).
+   Leave empty to start with a generated demo image.
+   NOTE: browsers block reading pixels from local files opened with
+   file:// — use a tiny local server (`npx serve` or
+   `python -m http.server`) when you set IMAGE_SRC. The "Choose" button
+   and drag & drop always work without a server.
+*/
+const IMAGE_SRC = "";
+
+const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const SCRAMBLE = "!@#$%&*+=?/\\|<>{}[]()01";
+const BG = "#0a0e13";
+const MONO_DIM = [58, 74, 94], MONO_BRIGHT = [232, 238, 245];
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const $ = id => document.getElementById(id);
+
+const state = { cell: 10, radius: 150, mode: "repel", color: true, invert: false, shuffle: false };
+let paused = false;
+//https://github.com/Redaqv
+let source = null;                 // anything drawImage() accepts
+let media = {};                    // current animated source bookkeeping
+let session = 0;                   // bumps whenever a new file is loaded
+let W = 0, H = 0, dpr = 1, cw = 0, ch = 0, cols = 0, rows = 0;
+let off, og, lumBuf;               // one-pixel-per-character sampling canvas
+let lo = 0, hi = 1, firstFrame = true;
+let level, fills, glyph, ox, oy, vx, vy, heat;
+let dirty = true, lastAnalyze = 0;
+
+const mouse = { x: -9999, y: -9999, vx: 0, vy: 0, px: null, py: null, active: false };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const srcW = s => s.naturalWidth || s.videoWidth || s.width;
+const srcH = s => s.naturalHeight || s.videoHeight || s.height;
+
+//demo image
+function makeDemo() {
+  const c = document.createElement("canvas");
+  c.width = 1600; c.height = 900;
+  const g = c.getContext("2d");
+  const sky = g.createLinearGradient(0, 0, 0, 900);
+  sky.addColorStop(0, "#0b1030"); sky.addColorStop(.55, "#d4506a"); sky.addColorStop(1, "#ffb15c");
+  g.fillStyle = sky; g.fillRect(0, 0, 1600, 900);
+  const sun = g.createRadialGradient(560, 520, 20, 560, 520, 260);
+  sun.addColorStop(0, "#fff6d6"); sun.addColorStop(.6, "#ffd27a"); sun.addColorStop(1, "rgba(255,190,100,0)");
+  g.fillStyle = sun; g.beginPath(); g.arc(560, 520, 260, 0, 7); g.fill();
+  const ball = g.createRadialGradient(1100, 330, 20, 1180, 400, 260);
+  ball.addColorStop(0, "#ffffff"); ball.addColorStop(.45, "#6fb7ff"); ball.addColorStop(1, "#0a1a44");
+  g.fillStyle = ball; g.beginPath(); g.arc(1180, 400, 230, 0, 7); g.fill();
+  g.strokeStyle = "rgba(255,255,255,.85)"; g.lineWidth = 14;
+  g.beginPath(); g.ellipse(1180, 400, 360, 70, -.35, 0, 7); g.stroke();
+  g.fillStyle = "#06080f";
+  g.beginPath(); g.moveTo(0, 900); g.lineTo(0, 720);
+  for (let x = 0; x <= 1600; x += 80) g.lineTo(x, 700 + Math.sin(x * .013) * 60 + Math.sin(x * .05) * 14);
+  g.lineTo(1600, 900); g.closePath(); g.fill();
+  return c;
+}
+
+//loading: images, animated GIFs, video
+function stopMedia() {
+  session++;
+  if (media.video) { media.video.pause(); media.video.removeAttribute("src"); media.video.load(); media.video.remove(); }
+  if (media.dom) media.dom.remove();
+  if (media.decoder) { try { media.decoder.close(); } catch (e) {} }
+  media = {};
+  return session;
+}
+
+function showDemo() { stopMedia(); source = makeDemo(); build(); }
+
+function loadFile(file) {
+  if (file && (file.type.startsWith("image/") || file.type.startsWith("video/"))) loadBlob(file);
+}
+
+async function loadBlob(blob) {
+  const my = stopMedia();
+  if (blob.type.startsWith("video/")) return loadVideo(URL.createObjectURL(blob), my);
+
+  // Chrome / Edge / Safari 17+: decode GIF / WebP frames ourselves for exact timing
+  if (/^image\/(gif|webp)$/.test(blob.type) && "ImageDecoder" in window) {
+    try { if (await loadFrames(blob, my)) return; } catch (e) { console.warn("ImageDecoder failed:", e); }
+  }
+  loadImg(URL.createObjectURL(blob), /^image\/(gif|webp)$/.test(blob.type), my);
+}
+
+function loadFromUrl(url) {
+  const my = stopMedia();
+  if (/\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(url)) return loadVideo(url, my);
+  fetch(url).then(r => { if (!r.ok) throw 0; return r.blob(); })
+    .then(blob => { if (my === session) loadBlob(blob); })
+    .catch(() => loadImg(url, /\.(gif|webp)(\?|#|$)/i.test(url), my));  // e.g. file:// — no fetch
+}
+
+function loadImg(url, maybeAnimated, my) {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    if (my !== session) return;
+    source = img;
+    if (maybeAnimated) {
+      // an animated <img> only advances while it is in the page, so keep it there, invisible
+      img.style.cssText = "position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none";
+      document.body.appendChild(img);
+      media = { kind: "domimg", dom: img };
+    }
+    build();
+  };
+  img.onerror = () => { if (my === session && !source) showDemo(); };
+  img.src = url;
+}
+//https://github.com/Redaqv
+function loadVideo(url, my) {
+  const v = document.createElement("video");
+  v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
+  v.crossOrigin = "anonymous";
+  v.onloadeddata = () => {
+    if (my !== session) return;
+    source = v; media = { kind: "video", video: v };
+    build();
+    if (!paused) v.play().catch(() => {});
+  };
+  v.src = url;
+}
+
+async function loadFrames(blob, my) {
+  const dec = new ImageDecoder({ data: await blob.arrayBuffer(), type: blob.type });
+  await dec.tracks.ready;
+  const n = dec.tracks.selectedTrack.frameCount;
+  if (n <= 1) { dec.close(); return false; }          // still image: use the normal path
+  if (my !== session) { dec.close(); return true; }
+
+  const first = (await dec.decode({ frameIndex: 0 })).image;
+  const fc = document.createElement("canvas");
+  fc.width = first.displayWidth; fc.height = first.displayHeight;
+  const fg = fc.getContext("2d");
+  fg.drawImage(first, 0, 0);
+  const dur0 = frameDur(first);
+  first.close();
+
+  media = { kind: "frames", decoder: dec };
+  source = fc;
+  build();
+
+  (async () => {
+    let i = 0, dur = dur0;
+    while (my === session) {
+      await sleep(dur);
+      while (paused && my === session) await sleep(100);
+      if (my !== session) break;
+      i = (i + 1) % n;
+      const { image } = await dec.decode({ frameIndex: i });
+      if (my !== session) { image.close(); break; }
+      fg.clearRect(0, 0, fc.width, fc.height);
+      fg.drawImage(image, 0, 0);
+      dur = frameDur(image);
+      image.close();
+      analyze();
+    }
+  })().catch(e => console.warn("GIF playback stopped:", e));
+  return true;
+}
+function frameDur(img) {
+  const ms = (img.duration || 0) / 1000;
+  return ms <= 10 ? 100 : ms;                          // browsers treat 0–10ms GIF delays as 100ms
+}
+
+//build the character grid
+function build() {
+  if (!source) return;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  ch = state.cell; cw = ch * 0.6;                      // a monospace glyph is ~0.6em wide
+  cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
+  const n = cols * rows;
+
+  off = document.createElement("canvas");
+  off.width = cols; off.height = rows;
+  og = off.getContext("2d", { willReadFrequently: true });
+  og.imageSmoothingQuality = "high";
+//https://github.com/Redaqv
+  lumBuf = new Float32Array(n);
+  level = new Uint8Array(n);
+  fills = new Array(n);
+  glyph = new Array(n);
+  ox = new Float32Array(n); oy = new Float32Array(n);
+  vx = new Float32Array(n); vy = new Float32Array(n);
+  heat = new Float32Array(n);
+  firstFrame = true;
+  analyze();
+}
+
+// Turn the current picture / video / GIF frame into characters. Runs once per new frame.
+function analyze() {
+  if (!og || !source) return;
+  const iw = srcW(source), ih = srcH(source);
+  if (!iw || !ih) return;
+
+  // "cover" fit: fill the screen, crop the overflow
+  const s = Math.max(W / iw, H / ih);
+  const sw = W / s, sh = H / s;
+  og.drawImage(source, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, cols, rows);
+
+  let px;
+  try { px = og.getImageData(0, 0, cols, rows).data; }
+  catch (e) {
+    $("hint").textContent = "This file can't be read from file://. Run a local server, or use Choose / drag & drop.";
+    source = null; return;
+  }
+
+  const n = cols * rows;
+  let fLo = 1, fHi = 0;
+  for (let i = 0; i < n; i++) {
+    const l = (0.2126 * px[i * 4] + 0.7152 * px[i * 4 + 1] + 0.0722 * px[i * 4 + 2]) / 255;
+    lumBuf[i] = l; if (l < fLo) fLo = l; if (l > fHi) fHi = l;
+  }
+  // auto-contrast, smoothed between frames so animations don't flicker
+  if (firstFrame) { lo = fLo; hi = fHi; firstFrame = false; }
+  else { lo += (fLo - lo) * 0.1; hi += (fHi - hi) * 0.1; }
+  const span = Math.max(hi - lo, 0.05);
+
+  const last = RAMP.length - 1;
+  for (let i = 0; i < n; i++) {
+    let l = (lumBuf[i] - lo) / span;
+    l = l < 0 ? 0 : l > 1 ? 1 : Math.pow(l, 0.9);
+    if (state.invert) l = 1 - l;
+    const idx = Math.round(l * last);
+    level[i] = idx;
+    glyph[i] = RAMP[idx];
+    if (state.color) {
+      const k = (0.35 + 0.65 * l) * 1.25;
+      fills[i] = `rgb(${Math.min(255, px[i * 4] * k | 0)},${Math.min(255, px[i * 4 + 1] * k | 0)},${Math.min(255, px[i * 4 + 2] * k | 0)})`;
+    } else {
+      const t = Math.round(l * 20) / 20;
+      fills[i] = `rgb(${MONO_DIM.map((d, j) => d + (MONO_BRIGHT[j] - d) * t | 0)})`;
+    }
+  }
+  dirty = true;
+}
+
+//animation loop
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!level) return;
+
+  // video and fallback <img> GIFs have no "new frame" event, so sample them ~25x per second
+  if ((media.kind === "video" || media.kind === "domimg") && !paused && now - lastAnalyze > 40) {
+    lastAnalyze = now;
+    analyze();
+  }
+
+  const R = state.radius, R2 = R * R;
+  const strength = ch * 0.9;
+  const mode = state.mode;
+  const active = mouse.active;
+  const mvx = mouse.vx, mvy = mouse.vy;
+  let moving = false;
+
+  for (let r = 0; r < rows; r++) {
+    const cy = r * ch + ch * 0.5;
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const cx = c * cw + cw * 0.5;
+      let ax = 0, ay = 0, f = 0;
+
+      if (active) {
+        const dx = cx - mouse.x, dy = cy - mouse.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < R2) {
+          const d = Math.sqrt(d2) || 0.001;
+          f = 1 - d / R; f *= f;
+          const nx = dx / d, ny = dy / d;
+          if (mode === "repel")        { ax += nx * f * strength; ay += ny * f * strength; }
+          else if (mode === "attract") { ax -= nx * f * strength * 0.6; ay -= ny * f * strength * 0.6; }
+          else                         { ax += -ny * f * strength + nx * f * strength * 0.25;
+                                         ay +=  nx * f * strength + ny * f * strength * 0.25; }
+          // characters get dragged along with the cursor's motion
+          ax += mvx * f * 0.35; ay += mvy * f * 0.35;
+        }
+      }
+
+      // spring back to home position + damping
+      vx[i] = (vx[i] + ax * 0.12 - ox[i] * 0.055) * 0.86;
+      vy[i] = (vy[i] + ay * 0.12 - oy[i] * 0.055) * 0.86;
+      ox[i] += vx[i]; oy[i] += vy[i];
+
+      const h = heat[i] * 0.93;
+      heat[i] = f > h ? f : h;
+
+      if (Math.abs(vx[i]) + Math.abs(vy[i]) + Math.abs(ox[i]) + Math.abs(oy[i]) > 0.03) moving = true;
+    }
+  }
+
+  mouse.vx *= 0.82; mouse.vy *= 0.82;
+  if (!moving && !dirty) return;
+  dirty = false;
+  draw();
+}
+
+function draw() {
+  ctx.fillStyle = BG;
+  ctx.fillRect(0, 0, W, H);
+  ctx.font = `${ch}px ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  const n = cols * rows;
+  const scramble = state.shuffle;
+  for (let i = 0; i < n; i++) {
+    if (level[i] === 0) continue;
+    const r = (i / cols) | 0, c = i - r * cols;
+    ctx.fillStyle = fills[i];                           // always the character's own colour
+    const g = scramble && heat[i] > 0.25 ? SCRAMBLE[(Math.random() * SCRAMBLE.length) | 0] : glyph[i];
+    ctx.fillText(g, c * cw + cw * 0.5 + ox[i], r * ch + ch * 0.5 + oy[i]);
+  }//https://github.com/Redaqv
+}
+
+//pointer
+canvas.addEventListener("pointermove", e => {
+  if (mouse.px !== null) {
+    mouse.vx = Math.max(-40, Math.min(40, e.clientX - mouse.px));
+    mouse.vy = Math.max(-40, Math.min(40, e.clientY - mouse.py));
+  }
+  mouse.px = mouse.x = e.clientX; mouse.py = mouse.y = e.clientY;
+  mouse.active = true;
+});
+canvas.addEventListener("pointerdown", e => { mouse.px = mouse.x = e.clientX; mouse.py = mouse.y = e.clientY; mouse.active = true; });
+const leave = () => { mouse.active = false; mouse.px = null; mouse.py = null; };
+canvas.addEventListener("pointerleave", leave);
+canvas.addEventListener("pointerup", e => { if (e.pointerType !== "mouse") leave(); });
+
+let resizeTimer;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
+
+/* ---------- panel ---------- */
+$("pick").onclick = () => $("file").click();
+$("file").onchange = e => loadFile(e.target.files[0]);
+$("cell").oninput = e => { state.cell = +e.target.value; build(); };
+$("radius").oninput = e => { state.radius = +e.target.value; };
+$("mode").onchange = e => { state.mode = e.target.value; };
+$("color").onchange = e => { state.color = e.target.checked; analyze(); };
+$("invert").onchange = e => { state.invert = e.target.checked; analyze(); };
+$("shuffle").onchange = e => { state.shuffle = e.target.checked; dirty = true; };
+$("pause").onchange = e => {
+  paused = e.target.checked;
+  if (media.video) paused ? media.video.pause() : media.video.play().catch(() => {});
+};
+
+function setPanel(show) {
+  $("panel").classList.toggle("hidden", !show);
+  $("toggle").hidden = show;
+}
+$("toggle").onclick = () => setPanel(true);
+addEventListener("keydown", e => {
+  if (e.key.toLowerCase() === "h" && !/INPUT|SELECT/.test(document.activeElement.tagName)) {
+    setPanel($("panel").classList.contains("hidden"));
+  }
+});
+
+//drag & drop
+let dragDepth = 0;
+addEventListener("dragenter", e => { e.preventDefault(); dragDepth++; $("drop").classList.add("on"); });
+addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").classList.remove("on"); } });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => {
+  e.preventDefault(); dragDepth = 0; $("drop").classList.remove("on");
+  loadFile(e.dataTransfer.files[0]);
+});
+
+//start
+if (IMAGE_SRC) loadFromUrl(IMAGE_SRC); else showDemo();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>//https://github.com/Redaqv//https://github.com/Redaqv//https://github.com/Redaqv
