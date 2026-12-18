@@ -29,7 +29,7 @@ Browsers block reading pixels from pages opened as file://, so serve the folder 
 
 bash
 python -m http.server
-# or
+or
 npx serve
 
 Then open http://localhost:8000/transformanytoasciiV1.1.html. The Choose button and drag and drop work without a server.
