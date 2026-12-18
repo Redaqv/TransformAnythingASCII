@@ -1,5 +1,7 @@
 TransformAnythingASCII
 
+<img width="1919" height="944" alt="Capture d&#39;écran 2026-12-18 014732" src="https://github.com/user-attachments/assets/566760c7-1d42-4460-82f8-17f36a8e3ec8" />
+
 A single-file web page that turns any image, animated GIF or video into a full-screen ASCII art wallpaper. Move the cursor over it and the characters get pushed around, then spring back into place.
 
 No build step, no dependencies. Open ascii-wallpaper.html in a browser.
